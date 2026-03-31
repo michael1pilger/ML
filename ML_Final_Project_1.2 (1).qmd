@@ -1,0 +1,296 @@
+---
+title: "Introduction to Machine Learning"
+subtitle: "Project"
+author: "Michael Pilger, Joseph O'Loughlin, Michael Buchanan"
+date: last-modified
+format: 
+  html:
+    df-print: paged
+embed-resources: true
+execute: 
+  message: false
+  warning: false
+---
+
+```{r}
+#Buchanan
+library(tidymodels)
+library(tidyverse)
+library(rpart)
+library(corrplot)
+library(randomForest)
+library(nnet)
+library(NeuralNetTools)
+library(patchwork)
+library(partykit)
+library(class)
+library(MASS)
+library(caret)
+
+# CHANGED: use a relative file path so the document works on other machines / when submitted
+cancer <- read.csv("FNA_cancer.csv")
+colnames(cancer)
+
+cancer <- cancer |> dplyr::select(-id, -X)
+
+# CHANGED: set factor levels explicitly so confusionMatrix uses M as the positive class consistently later
+cancer <- cancer |>
+  mutate(diagnosis = factor(diagnosis, levels = c("B", "M")))
+```
+
+
+
+
+## Exploratory Data Analysis
+Looking at classification balance.
+```{r}
+#Buchanan
+cancer |>
+  count(diagnosis) |>
+  mutate(pct = n / sum(n) * 100)
+```
+
+Summary statistics by diagnosis.
+```{r}
+#Buchanan
+cancer |>
+  group_by(diagnosis) |>
+  summarise(across(where(is.numeric), \(x) mean(x, na.rm = TRUE)))
+```
+
+This is checking for empty columns.
+```{r}
+#Buchanan
+colSums(is.na(cancer))
+```
+
+Boxplots looking at means
+```{r}
+#Buchanan
+cancer |>
+  dplyr::select(diagnosis, ends_with("_mean")) |>
+  pivot_longer(-diagnosis, names_to = "feature", values_to = "value") |>
+  ggplot(aes(x = diagnosis, y = value, fill = diagnosis)) +
+  geom_boxplot() +
+  facet_wrap(~ feature, scales = "free")
+```
+Corr Matrix
+```{r}
+cor_mat <- cancer |>
+  dplyr::select(-diagnosis) |>
+  cor()
+
+corrplot(cor_mat, method = "color", tl.cex = 0.6, number.cex = 0.5)
+```
+
+
+## Split Into Test and Train Sets
+```{r}
+#Buchanan
+set.seed(1842)
+cancer_split <- initial_split(cancer, prop = .8, strata = diagnosis)
+cancer_train <- training(cancer_split)
+cancer_test <- testing(cancer_split)
+
+glimpse(cancer_train)
+```
+
+
+
+
+## Decision Trees
+A single decision tree was fit to predict breast tumor diagnosis using all 30 features. The model achieved 92.1% accuracy on the test set, with one false negative and eight false positives.
+```{r}
+#Buchanan
+tree.mod <- rpart(diagnosis ~ ., data = cancer_train)
+plot(as.party(tree.mod))
+
+tree.pred <- predict(tree.mod, newdata = cancer_test, type = "class")
+conf.matrix <- table(tree.pred, cancer_test$diagnosis, dnn = c("Predicted", "Actual"))
+print(conf.matrix)
+
+accuracy <- sum(diag(conf.matrix)) / sum(conf.matrix)
+print(accuracy)
+
+# CHANGED: create a confusionMatrix object so the later comparison table works
+# CHANGED: store it as tree.cm because that name is already used later in the file
+tree.cm <- confusionMatrix(tree.pred, cancer_test$diagnosis, positive = "M")
+tree.cm
+```
+
+
+
+
+## Random Forest / Bagging
+
+Bagging
+A bagging model was fit with all 30 variables considered at each split. The out-of-bag error rate was 4.18%, with class errors of 2.9% for benign and 6.1% for malignant cases.
+```{r}
+#Buchanan
+set.seed(1842)
+bagging <- randomForest(diagnosis ~ ., data = cancer_train, mtry = 30, ntree = 500, na.action = na.roughfix)
+print(bagging)
+```
+
+Random Forest
+A Random Forest model was fit to predict breast tumor diagnosis using all 30 features, with 500 trees and 6 variables considered at each split. The out-of-bag error rate was 3.3%, and the model achieved 95.6% accuracy on the test set. There was one false negative, a malignant tumor predicted as benign.
+```{r}
+#Buchanan
+set.seed(1842)
+
+cancerrf <- randomForest(diagnosis ~ ., data = cancer_train, mtry = 6, ntree = 500, na.action = na.roughfix)
+print(cancerrf)
+
+# CHANGED: keep predictions in a separate object instead of writing into cancer_test
+rf_pred <- predict(cancerrf, newdata = cancer_test)
+
+# CHANGED: keep the original table output, just use rf_pred
+confrf <- table(cancer_test$diagnosis, rf_pred, dnn = c("actual", "predicted"))
+confrf
+
+# CHANGED: create a confusionMatrix object so the later comparison table works
+rf.cm <- confusionMatrix(rf_pred, cancer_test$diagnosis, positive = "M")
+rf.cm
+
+varImpPlot(cancerrf)
+```
+
+## Logistic Regression
+```{r}
+set.seed(1842)
+#convert target to binary
+cancer_train <- cancer_train %>% mutate(diagnosis_binary = ifelse(cancer_train$diagnosis == 'M', 1, 0))
+cancer_test <- cancer_test %>% mutate(diagnosis_binary = ifelse(cancer_test$diagnosis == 'M', 1, 0))
+#run full model
+cancer_glm <- glm(diagnosis_binary ~ . - diagnosis, data = cancer_train, family = binomial)
+
+#step AIC to reduce model
+cancer_aic <- stepAIC(cancer_glm, direction = "backward")
+
+summary(cancer_aic)
+
+#run reduced model
+mod_cancer_aic <- glm(formula = diagnosis_binary ~ radius_mean + perimeter_mean +
+    smoothness_mean + compactness_mean + concavity_mean + fractal_dimension_mean +
+    radius_se + perimeter_se + compactness_se + fractal_dimension_se +
+    texture_worst + perimeter_worst + concave.points_worst +
+    symmetry_worst + fractal_dimension_worst, family = binomial,
+    data = cancer_train)
+
+mod_cancer_aic
+```
+
+```{r}
+
+log_probs <- predict(mod_cancer_aic, newdata = cancer_test, type = "response")
+log_pred <- ifelse(log_probs > 0.5, "M", "B")
+log_pred <- factor(log_pred, levels = c("B", "M"))
+
+log.cm <- confusionMatrix(log_pred, cancer_test$diagnosis, positive = "M")
+log.cm
+```
+
+
+## KNN
+To classify breast tumor diagnoses, a K-Nearest Neighbors model was fit using all 30 cell nucleus features. The number of neighbors was set to k = 21 based on the square root of the training set size. The model achieved 97.4% accuracy on the test set, with only two false negatives, malignant tumors predicted as benign.
+```{r}
+#Buchanan
+# CHANGED: remove temporary columns created earlier so KNN only uses the original predictors
+train_knn <- cancer_train |> dplyr::select(-diagnosis, -any_of(c("diagnosis_binary", "pred")))
+test_knn  <- cancer_test  |> dplyr::select(-diagnosis, -any_of(c("diagnosis_binary", "pred")))
+
+knn_pred <- knn(train = train_knn, 
+                test = test_knn,
+                cl = cancer_train$diagnosis, 
+                k = 21)
+
+table1 <- table(Predicted = knn_pred, Actual = cancer_test$diagnosis)
+print(table1)
+
+accuracy <- mean(cancer_test$diagnosis == knn_pred)
+print(accuracy)
+```
+
+####### Pilger KNN Update?
+```{r}
+# CHANGED: remove temporary columns created earlier so train/test have matching predictor columns
+predictor_names <- setdiff(names(cancer_train), c("diagnosis", "diagnosis_binary", "pred"))
+
+# CHANGED: use the same predictor list for both train and test to prevent column mismatch errors
+train_x <- cancer_train |> dplyr::select(all_of(predictor_names))
+test_x  <- cancer_test  |> dplyr::select(all_of(predictor_names))
+
+train_y <- cancer_train$diagnosis
+test_y  <- cancer_test$diagnosis
+
+train_means <- sapply(train_x, mean)
+train_sds   <- sapply(train_x, sd)
+
+# CHANGED: scale the test set using the training means / sds, not its own
+train_x_scaled <- scale(train_x, center = train_means, scale = train_sds)
+test_x_scaled  <- scale(test_x, center = train_means, scale = train_sds)
+
+set.seed(1842)
+
+k_grid <- seq(1, 31, by = 2)
+
+ctrl <- trainControl(method = "cv", number = 5)
+
+knn_tune <- train(
+  x = as.data.frame(train_x_scaled),
+  y = train_y,
+  method = "knn",
+  tuneGrid = data.frame(k = k_grid),
+  trControl = ctrl
+)
+
+knn_tune
+plot(knn_tune)
+
+best_k <- knn_tune$bestTune$k
+best_k
+
+knn_pred <- knn(
+  train = train_x_scaled,
+  test  = test_x_scaled,
+  cl    = train_y,
+  k     = best_k
+)
+
+knn.cm <- confusionMatrix(knn_pred, test_y, positive = "M")
+knn.cm
+```
+
+## Model Comparison Table
+# Adding a model to compare our models and determine performance. False negatives comparison listed below as well
+```{r}
+# CHANGED: use the confusionMatrix objects created above; the old code referenced model objects / vectors that do not have these fields
+model_results <- tibble(
+  Model = c("Decision Tree", "Random Forest", "KNN", "Logistic Regression"),
+  Accuracy = c(tree.cm$overall["Accuracy"],
+               rf.cm$overall["Accuracy"],
+               knn.cm$overall["Accuracy"],
+               log.cm$overall["Accuracy"]),
+  Sensitivity = c(tree.cm$byClass["Sensitivity"],
+                  rf.cm$byClass["Sensitivity"],
+                  knn.cm$byClass["Sensitivity"],
+                  log.cm$byClass["Sensitivity"]),
+  Specificity = c(tree.cm$byClass["Specificity"],
+                  rf.cm$byClass["Specificity"],
+                  knn.cm$byClass["Specificity"],
+                  log.cm$byClass["Specificity"])
+)
+
+model_results
+
+#per instructions, false negatives are more concerning than false positives so we have to implement an "aversion" when comparing models
+false_negatives <- tibble(
+  Model = c("Decision Tree", "Random Forest", "KNN", "Logistic Regression"),
+  False_Negatives = c(tree.cm$table["B", "M"],
+                      rf.cm$table["B", "M"],
+                      knn.cm$table["B", "M"],
+                      log.cm$table["B", "M"])
+)
+
+false_negatives
+```

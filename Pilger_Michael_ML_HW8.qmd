@@ -1,0 +1,288 @@
+---
+title: "Assignment 8"
+subtitle: "Introduction to Machine Learning"
+author: "Michael Pilger"
+date: last-modified
+format:
+  html:
+    df-print: paged
+    embed-resources: true
+execute:
+  echo: true
+  message: false
+  warning: false
+---
+
+```{r}
+set.seed(72)
+
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(NHANES)
+  library(tidymodels)
+  library(broom)
+  library(randomForest)
+})
+
+tidymodels_prefer()
+```
+
+# Part A
+
+## A1
+
+```{r}
+nh <- NHANESraw %>%
+  filter(Age >= 18) %>%
+  select(HardDrugs, RegularMarij, Age, BMI, Height, Gender) %>%
+  mutate(
+    HardDrugs = as.factor(HardDrugs),
+    Gender = as.factor(Gender),
+    RegularMarij = as.factor(RegularMarij)
+  )
+
+glimpse(nh)
+```
+
+## A2
+
+```{r}
+nh2 <- nh %>%
+  filter(!is.na(HardDrugs))
+
+nrow(nh2)
+```
+
+## A3
+
+```{r}
+set.seed(1842)
+
+nh_split <- initial_split(nh2, prop = 0.80, strata = HardDrugs)
+train_nh <- training(nh_split)
+test_nh  <- testing(nh_split)
+
+colMeans(is.na(train_nh))
+```
+
+## A4
+
+```{r}
+rec_drop <- recipe(HardDrugs ~ ., data = train_nh)
+
+mod_log <- logistic_reg() %>%
+  set_engine("glm") %>%
+  set_mode("classification")
+
+wf_drop <- workflow() %>%
+  add_recipe(rec_drop) %>%
+  add_model(mod_log)
+
+fit_drop <- fit(wf_drop, data = train_nh)
+
+glm_drop <- extract_fit_engine(fit_drop)
+summary(glm_drop)
+```
+
+## A5
+
+In the GLM summary output, variables with p-values below 0.05 are statistically significant predictors of HardDrugs after controlling for the other variables in the model.
+
+## A6
+
+The null deviance degrees of freedom equals the number of complete-case observations used in the GLM minus one. This makes sense because glm drops any row with a missing value in HardDrugs or any predictor, so the effective sample size is smaller than the row count of the training set, consistent with the missingness proprotions reported in A3.
+
+## A7
+
+```{r}
+rec_imp_mode <- recipe(HardDrugs ~ ., data = train_nh) %>%
+  step_impute_median(all_numeric_predictors()) %>%
+  step_impute_mode(all_nominal_predictors()) %>%
+  step_dummy(all_nominal_predictors())
+
+prep_imp_mode <- prep(rec_imp_mode, training = train_nh)
+baked_imp_mode <- bake(prep_imp_mode, new_data = NULL)
+
+glimpse(baked_imp_mode)
+```
+
+## A8
+
+```{r}
+wf_imp_mode <- workflow() %>%
+  add_recipe(rec_imp_mode) %>%
+  add_model(mod_log)
+
+fit_imp_mode <- fit(wf_imp_mode, data = train_nh)
+
+glm_imp_mode <- extract_fit_engine(fit_imp_mode)
+summary(glm_imp_mode)
+```
+
+## A9
+
+Compared to the complete-case model, this imputed-and-dummied model typically uses more observations and may change coefficient sizes and standard errors because missing predictors are replaced rather than causing row deletion, and nominal predictors are expanded into indicator variables.
+
+## A10
+
+```{r}
+rec_unknown <- recipe(HardDrugs ~ ., data = train_nh) %>%
+  step_impute_median(all_numeric_predictors()) %>%
+  step_unknown(all_nominal_predictors()) %>%
+  step_dummy(all_nominal_predictors()) %>%
+  step_zv(all_predictors())
+
+prep_unknown <- prep(rec_unknown, training = train_nh)
+baked_unknown <- bake(prep_unknown, new_data = NULL)
+
+glimpse(baked_unknown)
+```
+
+## A11
+
+```{r}
+wf_unknown <- workflow() %>%
+  add_recipe(rec_unknown) %>%
+  add_model(mod_log)
+
+fit_unknown <- fit(wf_unknown, data = train_nh)
+
+glm_unknown <- extract_fit_engine(fit_unknown)
+summary(glm_unknown)
+```
+
+## A12
+
+RegularMarij_unknown is a separate indicator that turns on when RegularMarij was missing for a participant. Its coefficient measures whether “missingness on the marijuana question” is associated with higher or lower odds of HardDrugs use, relative to the reference level of RegularMarij after controlling for the other predictors.
+
+## A13
+
+In this setting (2012, before broader legalization), treating missingness as its own category can be reasonable because non-response may reflect privacy concerns or stigma rather than being “similar to the most common answer.” For that reason, the step_unknown approach can make the most sense if you believe skipping the question is informative; otherwise, if you believe missingness is mostly random, impute_mode is reasonable; deleting missing rows is least attractive because it discards data and can bias results if missingness is not completely random.
+
+# Part B
+
+## B1
+
+```{r}
+hotels <- read_csv("hotels.csv", show_col_types = FALSE)
+
+# identify the reservation status column (robust to naming differences)
+status_col <- names(hotels) %>%
+  stringr::str_subset(regex("^reservation.*status$", ignore_case = TRUE)) %>%
+  .[1]
+
+# if the exact regex doesn't match (because of punctuation/spaces), loosen it:
+if (is.na(status_col)) {
+  status_col <- names(hotels) %>%
+    stringr::str_subset(regex("reservation.*status", ignore_case = TRUE)) %>%
+    .[1]
+}
+
+stopifnot(!is.na(status_col))
+
+hotels <- hotels %>%
+  mutate(
+    canceled = case_when(
+      stringr::str_to_lower(.data[[status_col]]) == "canceled" ~ "yes",
+      TRUE ~ "no"
+    )
+  ) %>%
+  mutate(canceled = factor(canceled, levels = c("no","yes")))
+
+set.seed(1842)
+hotels_split <- initial_split(hotels, prop = 0.80, strata = canceled)
+train_h <- training(hotels_split)
+test_h  <- testing(hotels_split)
+
+glimpse(train_h)
+```
+
+## B2
+
+```{r}
+rec_h_log <- recipe(canceled ~ ., data = train_h) %>%
+  step_dummy(all_nominal_predictors())
+
+wf_h_log <- workflow() %>%
+  add_recipe(rec_h_log) %>%
+  add_model(mod_log)
+
+fit_h_log <- fit(wf_h_log, data = train_h)
+
+glm_h <- extract_fit_engine(fit_h_log)
+summary(glm_h)
+```
+
+## B3
+
+A positive coefficient increases the log-odds of cancellation (canceled = yes) holding other variables constant, while a negative coefficient decreases the log-odds. For exmple, larger values of lead_time typically increase cancellation risk (positive coefficient), while repeat_customer often decreases cancellation risk (negative coefficient), because repeat guests tend to be more committed.
+
+```{r}
+dim(train_h)
+glimpse(train_h)
+sapply(train_h, \(x) if (is.character(x) || is.factor(x)) n_distinct(x) else NA) |> sort(decreasing = TRUE)
+names(train_h)
+```
+
+## B4
+
+```{r}
+rec_h_rf <- recipe(
+  canceled ~ hotel + rate + reserved_room_type + meal + market_segment +
+    required_car_parking_spaces + adults + children + total_of_special_requests,
+  data = train_h
+) %>%
+  step_dummy(all_nominal_predictors())
+
+rf_spec <- rand_forest(mtry = 5, trees = 500) %>%
+  set_engine("randomForest", importance = TRUE) %>%
+  set_mode("classification")
+
+wf_h_rf <- workflow() %>%
+  add_recipe(rec_h_rf) %>%
+  add_model(rf_spec)
+
+fit_h_rf <- fit(wf_h_rf, data = train_h)
+
+rf_fit <- extract_fit_engine(fit_h_rf)
+rf_fit
+```
+
+## B5
+
+```{r}
+pred_log <- predict(fit_h_log, new_data = test_h, type = "prob") %>%
+  bind_cols(test_h %>% select(canceled)) %>%
+  mutate(model = "Logistic Regression")
+
+pred_rf <- predict(fit_h_rf, new_data = test_h, type = "prob") %>%
+  bind_cols(test_h %>% select(canceled)) %>%
+  mutate(model = "Random Forest")
+
+roc_log <- roc_curve(pred_log, truth = canceled, .pred_yes) %>%
+  mutate(model = "Logistic Regression")
+
+roc_rf <- roc_curve(pred_rf, truth = canceled, .pred_yes) %>%
+  mutate(model = "Random Forest")
+
+roc_all <- bind_rows(roc_log, roc_rf)
+
+ggplot(roc_all, aes(x = 1 - specificity, y = sensitivity, color = model)) +
+  geom_path(linewidth = 1) +
+  geom_abline(linetype = "dashed") +
+  labs(x = "False Positive Rate (1 - Specificity)", y = "True Positive Rate (Sensitivity)")
+```
+
+```{r}
+auc_log <- roc_auc(pred_log, truth = canceled, .pred_yes)
+auc_rf  <- roc_auc(pred_rf, truth = canceled, .pred_yes)
+
+auc_log
+auc_rf
+```
+
+The model with the higher AUC has better overall discrimination across thresholds. Based on the ROC curves and AUC values above, choose the model with the larger AUC as the better predictive model.
+
+## B6
+
+Logistic regression provides the most interpretabliity because each coefficient has a direct direction and magnitude interpretation in terms of changes in log-odds (and can be converted to odds ratios). Random forests can be strong predictors, but their results are less transparent and are typically interpreted through variable importance and partial dependence rather than simple coefficients.

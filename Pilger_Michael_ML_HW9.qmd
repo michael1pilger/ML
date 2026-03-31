@@ -1,0 +1,407 @@
+---
+title: "HW9"
+subtitle: "Introduction to Machine Learning"
+author: "Michael Pilger"
+date: last-modified
+format:
+  html:
+    df-print: paged
+    embed-resources: true
+execute:
+  echo: true
+  message: false
+  warning: false
+---
+
+```{r}
+set.seed(72)
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(tidymodels)
+  library(NHANES)
+  library(nnet)
+  library(NeuralNetTools)
+})
+```
+
+# Part A — NHANES
+
+## A1.
+
+```{r}
+nh <- NHANESraw %>%
+  as_tibble() %>%
+  filter(Age > 18) %>%
+  dplyr::select(HardDrugs, RegularMarij, Age, BMI, Height, Gender) %>%
+  mutate(
+    HardDrugs = as.factor(HardDrugs),
+    Gender = as.factor(Gender),
+    RegularMarij = as.factor(RegularMarij)
+  ) %>%
+  filter(!is.na(HardDrugs))
+
+set.seed(1842)
+nh_split <- initial_split(nh, prop = 0.8, strata = HardDrugs)
+train_nh <- training(nh_split)
+test_nh  <- testing(nh_split)
+
+glimpse(train_nh)
+```
+
+## A2.
+
+```{r}
+rec_nh <- recipe(HardDrugs ~ ., data = train_nh) %>%
+  step_naomit(all_predictors()) %>%
+  step_dummy(all_nominal_predictors()) %>%
+  step_range(all_numeric_predictors()) %>%
+  step_zv(all_predictors())
+
+nn1_spec <- mlp(hidden_units = 1, epochs = 200) %>%
+  set_engine("nnet", trace = FALSE) %>%
+  set_mode("classification")
+
+wf_nh_nn1 <- workflow() %>%
+  add_recipe(rec_nh) %>%
+  add_model(nn1_spec)
+
+set.seed(1842)
+fit_nh_nn1 <- fit(wf_nh_nn1, data = train_nh)
+
+pred_nh_nn1 <- predict(fit_nh_nn1, new_data = test_nh) %>%
+  bind_cols(test_nh %>% dplyr::select(HardDrugs))
+
+conf_nh_nn1 <- conf_mat(pred_nh_nn1, truth = HardDrugs, estimate = .pred_class)
+conf_nh_nn1
+
+acc_nh_nn1 <- accuracy(pred_nh_nn1, truth = HardDrugs, estimate = .pred_class)
+acc_nh_nn1
+```
+
+## A3.
+
+```{r}
+nh_nn1_engine <- extract_fit_engine(fit_nh_nn1)
+
+plotnet(nh_nn1_engine)
+
+nh_nn1_engine$wts
+```
+
+```{r}
+garson_out <- garson(nh_nn1_engine, bar_plot = FALSE)
+garson_out
+```
+
+The variables with the largest importance values in the Garson output are the ones with the highest overall weight contribution to the network’s predictions.
+
+## A4.
+
+```{r}
+nn2_spec <- mlp(hidden_units = 2, epochs = 200) %>%
+  set_engine("nnet", trace = FALSE) %>%
+  set_mode("classification")
+
+wf_nh_nn2 <- workflow() %>%
+  add_recipe(rec_nh) %>%
+  add_model(nn2_spec)
+
+set.seed(1842)
+fit_nh_nn2 <- fit(wf_nh_nn2, data = train_nh)
+
+pred_nh_nn2 <- predict(fit_nh_nn1, new_data = test_nh) %>%
+  bind_cols(test_nh %>% dplyr::select(HardDrugs))
+
+conf_nh_nn2 <- conf_mat(pred_nh_nn2, truth = HardDrugs, estimate = .pred_class)
+conf_nh_nn2
+
+acc_nh_nn2 <- accuracy(pred_nh_nn2, truth = HardDrugs, estimate = .pred_class)
+acc_nh_nn2
+```
+
+## A5.
+
+```{r}
+nn3_spec <- mlp(hidden_units = 3, epochs = 200) %>%
+  set_engine("nnet", trace = FALSE) %>%
+  set_mode("classification")
+
+wf_nh_nn3 <- workflow() %>%
+  add_recipe(rec_nh) %>%
+  add_model(nn3_spec)
+
+set.seed(1842)
+fit_nh_nn3 <- fit(wf_nh_nn3, data = train_nh)
+
+pred_nh_nn3 <- predict(fit_nh_nn1, new_data = test_nh) %>%
+  bind_cols(test_nh %>% dplyr::select(HardDrugs))
+
+conf_nh_nn3 <- conf_mat(pred_nh_nn3, truth = HardDrugs, estimate = .pred_class)
+conf_nh_nn3
+
+acc_nh_nn3 <- accuracy(pred_nh_nn3, truth = HardDrugs, estimate = .pred_class)
+acc_nh_nn3
+```
+
+## A6.
+
+```{r}
+probs_nh_1 <- predict(fit_nh_nn1, new_data = test_nh, type = "prob") %>%
+  bind_cols(test_nh %>% dplyr::select(HardDrugs))
+
+probs_nh_2 <- predict(fit_nh_nn2, new_data = test_nh, type = "prob") %>%
+  bind_cols(test_nh %>% dplyr::select(HardDrugs))
+
+probs_nh_3 <- predict(fit_nh_nn3, new_data = test_nh, type = "prob") %>%
+  bind_cols(test_nh %>% dplyr::select(HardDrugs))
+
+pcol_yes <- names(probs_nh_1) %>% str_subset("^\\.pred_") %>% .[str_detect(., "Yes$|yes$")]
+if (length(pcol_yes) == 0) pcol_yes <- names(probs_nh_1) %>% str_subset("^\\.pred_") %>% .[1]
+pcol_yes
+
+roc1 <- roc_curve(probs_nh_1, truth = HardDrugs, !!sym(pcol_yes)) %>% mutate(model = "NN (1)")
+roc2 <- roc_curve(probs_nh_2, truth = HardDrugs, !!sym(pcol_yes)) %>% mutate(model = "NN (2)")
+roc3 <- roc_curve(probs_nh_3, truth = HardDrugs, !!sym(pcol_yes)) %>% mutate(model = "NN (3)")
+
+roc_all <- bind_rows(roc1, roc2, roc3)
+
+ggplot(roc_all, aes(x = 1 - specificity, y = sensitivity, color = model)) +
+  geom_path(linewidth = 1) +
+  geom_abline(linetype = "dashed") +
+  labs(x = "False Positive Rate (1 - Specificity)", y = "True Positive Rate (Sensitivity)")
+```
+
+## A7.
+
+Based on the ROC curves, confusion matrices, and test accuracies above, a more complex neural net only helps if it meaningfully improves the ROC curve and improves test-set accuracy without a large increase in false positives/false negatives. If the ROC curves for 2 or 3 nodes largely overlap the 1-node curve and the test accuracy is similar, then the added complexity is not providing a practical advantage on this dataset.
+
+# Part B
+
+## B1.
+
+```{r}
+n1 <- 250
+n2 <- 250
+n3 <- 250
+set.seed(1842)
+
+x1 <- rnorm(n1,6,1)
+x2 <- rnorm(n1,9,1)
+y <- rep("yes",n1)
+g1 <- data.frame(x1,x2,y)
+
+x1 <- rnorm(n2,5,1)
+x2 <- rnorm(n2,5,1)
+y <- rep("no",n2)
+g2 <- data.frame(x1,x2,y)
+
+x1 <- rnorm(n3,7,1)
+x2 <- rnorm(n3,3,1)
+y <- rep("yes",n3)
+g3 <- data.frame(x1,x2,y)
+
+sim_dat <- rbind(g1,g2,g3)
+sim_dat$y <- factor(sim_dat$y,levels=c("yes","no"))
+
+set.seed(1842)
+sim_split <- initial_split(sim_dat, prop = 0.8, strata = y)
+train_sim <- training(sim_split)
+test_sim  <- testing(sim_split)
+
+glimpse(train_sim)
+```
+
+## B2.
+
+```{r}
+rec_log <- recipe(y ~ x1 + x2, data = train_sim)
+
+log_spec <- logistic_reg() %>%
+  set_engine("glm") %>%
+  set_mode("classification")
+
+wf_log <- workflow() %>%
+  add_recipe(rec_log) %>%
+  add_model(log_spec)
+
+fit_log <- fit(wf_log, data = train_sim)
+
+pred_log <- predict(fit_log, new_data = test_sim) %>%
+  bind_cols(test_sim %>% dplyr::select(y))
+
+conf_log <- conf_mat(pred_log, truth = y, estimate = .pred_class)
+conf_log
+
+acc_log <- accuracy(pred_log, truth = y, estimate = .pred_class)
+acc_log
+```
+
+## B3.
+
+```{r}
+grid_dat <- expand.grid(
+  x1 = seq(0, 12, by = 0.1),
+  x2 = seq(0, 12, by = 0.1)
+) %>% as_tibble()
+
+glimpse(grid_dat)
+
+grid_pred_log <- predict(fit_log, new_data = grid_dat) %>%
+  bind_cols(grid_dat)
+
+ggplot(grid_pred_log, aes(x = x1, y = x2, color = .pred_class)) +
+  geom_point() +
+  labs(color = "Predicted class")
+```
+
+The logistic regression boundary is linear in x1 and x2, so the separation between classes should look like a straight line.
+
+## B4.
+
+```{r}
+rec_sim_nn <- recipe(y ~ x1 + x2, data = train_sim) %>%
+  step_range(all_numeric_predictors())
+
+nn1_sim_spec <- mlp(hidden_units = 1, epochs = 200) %>%
+  set_engine("nnet", trace = FALSE) %>%
+  set_mode("classification")
+
+wf_sim_nn1 <- workflow() %>%
+  add_recipe(rec_sim_nn) %>%
+  add_model(nn1_sim_spec)
+
+set.seed(1842)
+fit_sim_nn1 <- fit(wf_sim_nn1, data = train_sim)
+
+pred_sim_nn1 <- predict(fit_sim_nn1, new_data = test_sim) %>%
+  bind_cols(test_sim %>% dplyr::select(y))
+
+conf_nn1 <- conf_mat(pred_sim_nn1, truth = y, estimate = .pred_class)
+conf_nn1
+
+acc_nn1 <- accuracy(pred_sim_nn1, truth = y, estimate = .pred_class)
+acc_nn1
+```
+
+## B5.
+
+```{r}
+grid_pred_nn1 <- predict(fit_sim_nn1, new_data = grid_dat) %>%
+  bind_cols(grid_dat)
+
+ggplot(grid_pred_nn1, aes(x = x1, y = x2, color = .pred_class)) +
+  geom_point() +
+  labs(color = "Predicted class")
+```
+
+With one hidden node, the boundary bends slightly, but it remains relatively simple.
+
+## B6.
+
+```{r}
+nn2_sim_spec <- mlp(hidden_units = 2, epochs = 200) %>%
+  set_engine("nnet", trace = FALSE) %>%
+  set_mode("classification")
+
+wf_sim_nn2 <- workflow() %>%
+  add_recipe(rec_sim_nn) %>%
+  add_model(nn2_sim_spec)
+
+set.seed(1842)
+fit_sim_nn2 <- fit(wf_sim_nn2, data = train_sim)
+
+pred_sim_nn2 <- predict(fit_sim_nn2, new_data = test_sim) %>%
+  bind_cols(test_sim %>% dplyr::select(y))
+
+conf_nn2 <- conf_mat(pred_sim_nn2, truth = y, estimate = .pred_class)
+conf_nn2
+
+acc_nn2 <- accuracy(pred_sim_nn2, truth = y, estimate = .pred_class)
+acc_nn2
+```
+
+## B7.
+
+```{r}
+grid_pred_nn2 <- predict(fit_sim_nn2, new_data = grid_dat) %>%
+  bind_cols(grid_dat)
+
+ggplot(grid_pred_nn2, aes(x = x1, y = x2, color = .pred_class)) +
+  geom_point() +
+  labs(color = "Predicted class")
+```
+
+With two hidden nodes, the boundary can be more flexible and can better capture non-linear separation.
+
+## B8.
+
+```{r}
+nn5_sim_spec <- mlp(hidden_units = 5, epochs = 200) %>%
+  set_engine("nnet", trace = FALSE) %>%
+  set_mode("classification")
+
+wf_sim_nn5 <- workflow() %>%
+  add_recipe(rec_sim_nn) %>%
+  add_model(nn5_sim_spec)
+
+set.seed(1842)
+fit_sim_nn5 <- fit(wf_sim_nn5, data = train_sim)
+
+pred_sim_nn5 <- predict(fit_sim_nn5, new_data = test_sim) %>%
+  bind_cols(test_sim %>% dplyr::select(y))
+
+conf_nn5 <- conf_mat(pred_sim_nn5, truth = y, estimate = .pred_class)
+conf_nn5
+
+acc_nn5 <- accuracy(pred_sim_nn5, truth = y, estimate = .pred_class)
+acc_nn5
+```
+
+## B9.
+
+```{r}
+grid_pred_nn5 <- predict(fit_sim_nn5, new_data = grid_dat) %>%
+  bind_cols(grid_dat)
+
+ggplot(grid_pred_nn5, aes(x = x1, y = x2, color = .pred_class)) +
+  geom_point() +
+  labs(color = "Predicted class")
+```
+
+With five nodes, the boundary can become quite flexible and begins fitting noise.
+
+## B10.
+
+If accuracy does not improve from 1 to 2 to 5 nodes, then extra flexibility is not helping generalization. If accuracy improves notably, that suggests non-linear structure that simpler models cannot capture.
+
+## B11. Best-fitting boundary
+
+The best node count is the one whose grid plot matches the cluster structure without creating jagged, implausible regions.
+
+## B12.
+
+```{r}
+prob_log <- predict(fit_log, new_data = test_sim, type = "prob") %>%
+  bind_cols(test_sim %>% dplyr::select(y))
+
+prob_nn1 <- predict(fit_sim_nn1, new_data = test_sim, type = "prob") %>%
+  bind_cols(test_sim %>% dplyr::select(y))
+
+prob_nn2 <- predict(fit_sim_nn2, new_data = test_sim, type = "prob") %>%
+  bind_cols(test_sim %>% dplyr::select(y))
+
+prob_nn5 <- predict(fit_sim_nn5, new_data = test_sim, type = "prob") %>%
+  bind_cols(test_sim %>% dplyr::select(y))
+
+roc_log <- roc_curve(prob_log, truth = y, .pred_yes) %>% mutate(model = "Logit")
+roc_1   <- roc_curve(prob_nn1, truth = y, .pred_yes) %>% mutate(model = "NN (1)")
+roc_2   <- roc_curve(prob_nn2, truth = y, .pred_yes) %>% mutate(model = "NN (2)")
+roc_5   <- roc_curve(prob_nn5, truth = y, .pred_yes) %>% mutate(model = "NN (5)")
+
+roc_all <- bind_rows(roc_log, roc_1, roc_2, roc_5)
+
+ggplot(roc_all, aes(x = 1 - specificity, y = sensitivity, color = model)) +
+  geom_path(linewidth = 1) +
+  geom_abline(linetype = "dashed") +
+  labs(x = "False Positive Rate (1 - Specificity)", y = "True Positive Rate (Sensitivity)")
+```

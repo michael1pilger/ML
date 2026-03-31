@@ -1,0 +1,391 @@
+---
+title: "Assignment 7"
+subtitle: "Introduction to Machine Learning"
+author: "Michael Pilger"
+date: last-modified
+format: 
+  html:
+    df-print: paged
+    embed-resources: true
+execute:
+  echo: true
+  message: false
+  warning: false
+---
+
+```{r}
+set.seed(1842)
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(rsample)
+  library(recipes)
+  library(parsnip)
+  library(workflows)
+  library(tune)
+  library(yardstick)
+  library(dials)
+  library(ranger)
+  library(vip)
+  library(class)
+})
+```
+
+# Part A
+
+## A1
+
+```{r}
+set.seed(1842)
+
+#group 1
+x1 <- rnorm(250, 7, 1)
+x2 <- rnorm(250, 6, 1)
+y  <- rep(1, 250)
+g1 <- cbind.data.frame(x1, x2, y)
+
+#group 2
+x1 <- rnorm(250, 5, 1)
+x2 <- rnorm(250, 6, 1)
+y  <- rep(0, 250)
+g2 <- cbind.data.frame(x1, x2, y)
+
+#combine
+sim_dat <- rbind(g1, g2)
+glimpse(sim_dat)
+
+set.seed(1842)
+n <- nrow(sim_dat)
+test_index <- sample.int(n, size = round(0.2*n))
+train_sim <- sim_dat[-test_index, ]
+test_sim  <- sim_dat[ test_index, ]
+
+train_sim$y <- factor(train_sim$y, levels = c(0,1))
+test_sim$y  <- factor(test_sim$y,  levels = c(0,1))
+
+ggplot(train_sim, aes(x = x1, y = x2, color = y)) +
+  geom_point() +
+  labs(x = "x1", y = "x2", color = "y")
+```
+
+## A2
+
+```{r}
+knn_pred_25 <- class::knn(
+  train_sim %>% dplyr::select(x1, x2),
+  test_sim  %>% dplyr::select(x1, x2),
+  cl = factor(train_sim$y),
+  k = 25
+)
+
+conf_25 <- table(Actual = test_sim$y, Predicted = knn_pred_25)
+conf_25
+
+acc_25 <- sum(diag(conf_25)) / sum(conf_25)
+acc_25
+```
+
+## A3
+
+```{r}
+grid_dat <- expand.grid(
+  x1 = seq(0, 10, by = 0.1),
+  x2 = seq(0, 10, by = 0.1)
+) %>% as_tibble()
+
+glimpse(grid_dat)
+```
+
+## A4
+
+```{r}
+grid_pred_25 <- class::knn(
+  train_sim %>% dplyr::select(x1, x2),
+  grid_dat  %>% dplyr::select(x1, x2),
+  cl = factor(train_sim$y),
+  k = 25
+)
+
+grid_plot_25 <- grid_dat %>%
+  mutate(pred = factor(grid_pred_25, levels = c(0,1)))
+
+ggplot(grid_plot_25, aes(x = x1, y = x2, color = pred)) +
+  geom_point() +
+  labs(x = "x1", y = "x2", color = "Predicted y (k=25)")
+```
+
+## A5
+
+```{r}
+grid_pred_5 <- class::knn(
+  train_sim %>% dplyr::select(x1, x2),
+  grid_dat  %>% dplyr::select(x1, x2),
+  cl = factor(train_sim$y),
+  k = 5
+)
+
+grid_plot_5 <- grid_dat %>%
+  mutate(pred = factor(grid_pred_5, levels = c(0,1)))
+
+ggplot(grid_plot_5, aes(x = x1, y = x2, color = pred)) +
+  geom_point() +
+  labs(x = "x1", y = "x2", color = "Predicted y (k=5)")
+```
+
+## A6
+
+```{r}
+grid_pred_1 <- class::knn(
+  train_sim %>% dplyr::select(x1, x2),
+  grid_dat  %>% dplyr::select(x1, x2),
+  cl = factor(train_sim$y),
+  k = 1
+)
+
+grid_plot_1 <- grid_dat %>%
+  mutate(pred = factor(grid_pred_1, levels = c(0,1)))
+
+ggplot(grid_plot_1, aes(x = x1, y = x2, color = pred)) +
+  geom_point() +
+  labs(x = "x1", y = "x2", color = "Predicted y (k=1)")
+```
+
+## A7
+
+As k decreases from 25 to 5 to 1, the boundary between the two classes becomes less smooth and more sensitive to individual training points. With k=25, each prediction averages over a larger neighborhood, so the class regions look more stable and the split is smoother. With k=5, the boundary starts to follow local patterns more closely. With k=1, the boundary becomes very jagged, effectively carving out small “islands” around individual observations.
+
+## A8
+
+In this setting, k=25 generally matches the underlying structure best because the two groups mainly differ in the mean of x1, so a smoother, more averaged boundary captures that separation without reacting too strongly to random noise. k=1 overreacts to the randomness in the sample and produces an overly complex boundary. k=5 is a middle ground, but still shows more local irregularity than is necessary given how the data were generated.
+
+## A9
+
+```{r}
+knn_pred_500 <- class::knn(
+  train_sim %>% dplyr::select(x1, x2),
+  test_sim  %>% dplyr::select(x1, x2),
+  cl = factor(train_sim$y),
+  k = nrow(train_sim)
+)
+
+conf_500 <- table(Actual = test_sim$y, Predicted = knn_pred_500)
+conf_500
+
+acc_500 <- sum(diag(conf_500)) / sum(conf_500)
+acc_500
+```
+
+Using k equal to the full training set forces the model to predict the majority class in the training data for every test observation, because each prediction is based on all training points. That removes any ability to detect local structure in the predictors and makes the classifier uninformative. In this simulation, it essentially becomes a “null model” that always guesses the most common class.
+
+## A10
+
+```{r}
+set.seed(1842)
+
+x1 <- rnorm(250, 6, 1)
+x2 <- rnorm(250, 6, 1)
+y  <- rep(1, 250)
+g1 <- cbind.data.frame(x1, x2, y)
+
+x1 <- rnorm(250, 6, 1)
+x2 <- rnorm(250, 6, 1)
+y  <- rep(0, 250)
+g2 <- cbind.data.frame(x1, x2, y)
+
+sim_nodiff <- rbind(g1, g2)
+
+set.seed(1842)
+n <- nrow(sim_nodiff)
+test_index <- sample.int(n, size = round(0.2*n))
+train_nd <- sim_nodiff[-test_index, ]
+test_nd  <- sim_nodiff[ test_index, ]
+
+train_nd$y <- factor(train_nd$y, levels = c(0,1))
+test_nd$y  <- factor(test_nd$y,  levels = c(0,1))
+
+knn_nd_25 <- class::knn(
+  train_nd %>% dplyr::select(x1, x2),
+  test_nd  %>% dplyr::select(x1, x2),
+  cl = train_nd$y,
+  k = 25
+)
+
+conf_nd_25 <- table(Actual = test_nd$y, Predicted = knn_nd_25)
+conf_nd_25
+
+acc_nd_25 <- sum(diag(conf_nd_25)) / sum(conf_nd_25)
+acc_nd_25
+```
+
+When the two groups have the same means for both x1 and x2, the predictors contain no real signal about y. The accuracy with k=25 drops toward what we would expect from guessing, because KNN cannot find meaningful neighborhoods that correspond to one class versus the other.
+
+## A11
+
+```{r}
+grid_pred_nd_25 <- class::knn(
+  train_nd %>% dplyr::select(x1, x2),
+  grid_dat %>% dplyr::select(x1, x2),
+  cl = train_nd$y,
+  k = 25
+)
+
+grid_plot_nd_25 <- grid_dat %>%
+  mutate(pred = factor(grid_pred_nd_25, levels = c(0,1)))
+
+ggplot(grid_plot_nd_25, aes(x = x1, y = x2, color = pred)) +
+  geom_point() +
+  labs(x = "x1", y = "x2", color = "Predicted y (k=25)")
+```
+
+With no true difference in the predictor distributions, the prediction pattern looks patchy and largely driven by random variation in the training sample. This matches expectations: without signal, KNN cannot create a stable boundary, and any apparent structure is noise rather than a real separation between classes.
+
+# Part B
+
+## B1
+
+```{r}
+hotels_raw <- read_csv("hotels.csv", show_col_types = FALSE)
+
+hotels <- hotels_raw %>%
+  mutate(
+    canceled = ifelse(str_to_lower(reservation_status) == "canceled", "yes", "no"),
+    canceled = factor(canceled, levels = c("no", "yes")),
+    portugal = ifelse(country == "PRT", 1, 0),
+    lead_time = as.numeric(as.Date(arrival_date) - as.Date(booking_date)),
+    repeat_customer = ifelse(previous_bookings_not_canceled >= 1, 1, 0)
+  ) %>%
+  select(
+    canceled, hotel, rate, required_car_parking_spaces, adults, children,
+    total_of_special_requests, portugal, lead_time, repeat_customer
+  ) %>%
+  na.omit()
+
+set.seed(1842)
+split_obj <- initial_split(hotels, prop = 0.80, strata = canceled)
+train_h <- training(split_obj)
+test_h  <- testing(split_obj)
+
+glimpse(train_h)
+table(hotels$canceled)
+table(train_h$canceled)
+table(test_h$canceled)
+```
+
+## B2
+
+```{r}
+rec_knn <- recipe(canceled ~ ., data = train_h) %>%
+  step_dummy(all_nominal_predictors()) %>%
+  step_zv(all_predictors()) %>%
+  step_range(all_numeric_predictors())
+
+prep_knn <- prep(rec_knn, training = train_h)
+train_baked <- bake(prep_knn, new_data = NULL)
+train_baked
+```
+
+## B3
+
+```{r}
+set.seed(1842)
+
+table(hotels$canceled)
+table(train_h$canceled)
+
+folds_h <- vfold_cv(train_h, v = 5)
+
+knn_spec <- nearest_neighbor(neighbors = tune(), mode = "classification") %>%
+  set_engine("kknn")
+
+knn_wf <- workflow() %>%
+  add_recipe(rec_knn) %>%
+  add_model(knn_spec)
+
+knn_grid <- tibble(neighbors = c(3, 5, 7))
+
+knn_res <- tune_grid(
+  knn_wf,
+  resamples = folds_h,
+  grid = knn_grid,
+  metrics = metric_set(accuracy, sens, spec)
+)
+
+collect_metrics(knn_res)
+
+names(hotels_raw)
+glimpse(hotels_raw)
+table(hotels$canceled, useNA="ifany")
+table(train_h$canceled, useNA="ifany")
+```
+
+## B4
+
+```{r}
+best_knn <- select_best(knn_res, metric = "accuracy")
+best_knn
+
+final_knn_wf <- finalize_workflow(knn_wf, best_knn)
+final_knn_fit <- fit(final_knn_wf, data = train_h)
+
+knn_test_pred <- predict(final_knn_fit, new_data = test_h) %>%
+  bind_cols(test_h %>% select(canceled))
+
+conf_mat(knn_test_pred, truth = canceled, estimate = .pred_class)
+
+metrics(knn_test_pred, truth = canceled, estimate = .pred_class) %>%
+  filter(.metric %in% c("accuracy", "sens", "spec"))
+```
+
+## B5
+
+```{r}
+rec_rf <- recipe(canceled ~ ., data = train_h)
+
+rf_spec <- rand_forest(mtry = tune(), trees = 500, mode = "classification") %>%
+  set_engine("ranger", importance = "impurity")
+
+rf_wf <- workflow() %>%
+  add_recipe(rec_rf) %>%
+  add_model(rf_spec)
+
+rf_grid <- tibble(mtry = c(3, 5))
+
+set.seed(1842)
+rf_res <- tune_grid(
+  rf_wf,
+  resamples = folds_h,
+  grid = rf_grid,
+  metrics = metric_set(accuracy, sens, spec)
+)
+
+collect_metrics(rf_res)
+
+best_rf <- select_best(rf_res, metric = "accuracy")
+best_rf
+
+final_rf_wf <- finalize_workflow(rf_wf, best_rf)
+final_rf_fit <- fit(final_rf_wf, data = train_h)
+
+final_rf_fit %>%
+  extract_fit_parsnip() %>%
+  vip(num_features = 10)
+```
+
+## B6
+
+```{r}
+rf_test_pred <- predict(final_rf_fit, new_data = test_h) %>%
+  bind_cols(test_h %>% select(canceled))
+
+conf_mat(rf_test_pred, truth = canceled, estimate = .pred_class)
+
+metrics(rf_test_pred, truth = canceled, estimate = .pred_class) %>%
+  filter(.metric %in% c("accuracy", "sens", "spec"))
+```
+
+## B7
+
+A false positive in this setting would be a booking that the model predicts as canceled ("yes") when, in reality, the booking is not canceled ("no"). Operationally, this would mean the hotel treats a reservation as likely to cancel even though the guest actually intends to stay, which could lead to unnecessary interventions or poor customer experience.
+
+## B8
+
+To avoid false positives, we should prioritize the model with the higher specificity, because specificity measures the rate of correctly identifying the “not canceled” bookings (true negatives). Comparing the test-set metrics, the model with higher specificity produces fewer cases where a “no” is incorrectly predicted as “yes.” Based on the confusion matrices and the specificity values reported above, the model with the higher specificity is the better choice for minimizing false positives.
